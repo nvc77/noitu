@@ -5258,5 +5258,43 @@ refreshStartOverlay();
 initializeCloudSync().catch(() => {});
 
 </script>
+<script>
+/* ===== HÀNH TRÌNH XUYÊN VIỆT + TIẾNG VÀNG HÔM NAY ===== */
+(() => {
+  const STOPS = ["Lũng Cú","Sa Pa","Hà Nội","Hạ Long","Ninh Bình","Phong Nha","Huế","Đà Nẵng","Hội An","Quy Nhơn","Nha Trang","Đà Lạt","TP. Hồ Chí Minh","Cần Thơ","Đất Mũi Cà Mau"];
+  const GOLD = ["nhà","người","học","hoa","tình","mùa","lòng","tay","nước","đường","công","sinh"];
+  const STEP = 8;
+  const gold = () => GOLD[[...todayKey()].reduce((h, c) => h + c.charCodeAt(0), 0) % GOLD.length];
+  const box = document.createElement("div");
+  box.style.cssText = "margin:8px auto;padding:10px;max-width:640px;border:1px solid var(--border);border-radius:12px;background:var(--surface);text-align:center";
+  document.getElementById("bossBar").after(box);
+  function draw() {
+    const km = extra.journey || 0, total = (STOPS.length - 1) * STEP, pos = km % total;
+    const i = Math.floor(pos / STEP);
+    box.innerHTML = `<div><b>🗺️ ${STOPS[i]}</b> → ${STOPS[i + 1]} (còn ${STEP - pos % STEP} chặng)</div>
+      <progress max="${total}" value="${pos}" style="width:100%"></progress>
+      <small>✨ Tiếng vàng hôm nay: <b>${gold()}</b> (đi 3 chặng) • Đã đi trọn ${Math.floor(km / total)} vòng</small>`;
+  }
+  const _submit = submitWord;
+  submitWord = function (raw, actor = null, isRemote = false, ...rest) {
+    const len = state.chain.length, who = state.currentTurn;
+    _submit(raw, actor, isRemote, ...rest);
+    if (state.chain.length <= len || isRemote || (state.mode === "pve" && who !== "p1")) return;
+    const word = state.chain[state.chain.length - 1].word;
+    const add = getSyllables(word).includes(gold()) ? 3 : 1;
+    const before = extra.journey || 0;
+    extra.journey = before + add;
+    if (Math.floor(extra.journey / STEP) > Math.floor(before / STEP)) {
+      const total = (STOPS.length - 1) * STEP;
+      const name = STOPS[Math.floor((extra.journey % total) / STEP) || (extra.journey % total < STEP ? STOPS.length - 1 : 0)];
+      extra.coins += 10;
+      showToast(`📮 Bạn đã đến ${name}! +10 xu`);
+      launchConfetti();
+    }
+    saveExtra(); draw();
+  };
+  draw();
+})();
+</script>
 </body>
 </html>
