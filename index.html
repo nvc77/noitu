@@ -4089,5 +4089,399 @@ document.querySelectorAll("#xModal [data-tab]").forEach(b => b.onclick = () => s
 renderGame();
 })();
 </script>
+<script>
+/* ===== GÓI MỞ RỘNG: thử thách, vật phẩm, sổ từ ===== */
+(() => {
+  const $ = id => document.getElementById(id);
+  const KEY = "noitu_extra";
+  let X = { coins: 30, boss: 0, daily: {}, survival: 0, words: [] };
+  try { Object.assign(X, JSON.parse(localStorage.getItem(KEY))); } catch (e) {}
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(X)); } catch (e) {} };
+  const BOSS = [["Tập Sự","easy",30,3],["Cao Thủ","medium",20,1],["Trùm Chữ","hard",10,0]];
+  let ch = "", bank = 30, dbl = false, party = null, frozen = false, old = null;
+
+  const box = document.createElement("div");
+  box.style.cssText = "display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:center;margin:8px 0";
+  box.innerHTML = `<select id="xMode"><option value="">🎲 Chơi thường</option><option value="daily">📅 Thử thách ngày</option><option value="survival">⏳ Sinh tồn</option><option value="boss">👹 Vượt ải</option><option value="party">👥 Nhóm 3–6 người (chung máy)</option></select>
+  <button type="button" data-item="freeze">❄️ 15</button><button type="button" data-item="swap">🔁 20</button><button type="button" data-item="double">✖️2 25</button>
+  <button type="button" id="xBook">📒 Sổ từ</button><div id="xInfo" style="width:100%;text-align:center;font-weight:600"></div><div id="xList" hidden style="width:100%;max-height:160px;overflow:auto;text-align:center"></div>`;
+  const anchor = $("modeSelect").closest(".control-group").parentNode;
+  anchor.parentNode.insertBefore(box, anchor);
+
+  function info() {
+    let t = `🪙 ${X.coins} xu`;
+    if (ch === "daily") t += ` • Kỷ lục hôm nay: ${X.daily[today()] || 0} từ`;
+    if (ch === "survival") t += ` • Quỹ giờ cộng dồn • Kỷ lục: ${X.survival} từ`;
+    if (ch === "boss") { const b = BOSS[X.boss % 3]; t += ` • Ải ${X.boss % 3 + 1}: ${b[0]} (${b[2]} giây, ${b[3]} gợi ý)`; }
+    if (party) t += ` • Lượt: Người ${party.i + 1} • ` + party.lives.map((l, i) => `N${i+1} ${"❤️".repeat(l) || "💀"}`).join("  ");
+    $("xInfo").textContent = t;
+    box.querySelectorAll("[data-item]").forEach(b => b.disabled = state.mode === "online" || !!party);
+    ["btnSkipTurn","btnConcede"].forEach(id => $(id).hidden = !!ch);
+  }
+  const today = () => new Date().toLocaleDateString("sv");
+  function dailyWord() {
+    const list = [...dictionarySet].filter(w => getAvailableMoves(getSyllables(w)[1]).length >= 5).sort();
+    let h = 0; for (const c of today()) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+    return list[(h * 2654435761 >>> 0) % list.length];
+  }
+
+  const _setup = setupRound;
+  setupRound = function (word, fresh = true, begin = true) {
+    dbl = false; frozen = false; bank = 30; party = null;
+    if (ch) {
+      state.mode = ch === "party" ? "pvp" : "pve";
+      const b = BOSS[X.boss % 3];
+      state.difficulty = ch === "boss" ? b[1] : "medium";
+      state.turnDuration = ch === "boss" ? b[2] : ch === "survival" ? 60 : ch === "party" ? 20 : 30;
+      if (ch === "daily") word = dailyWord();
+    }
+    _setup(word, fresh, begin);
+    if (ch === "boss") state.hintsLeft = BOSS[X.boss % 3][3];
+    if (ch === "party") party = { i: 0, lives: Array(party_n).fill(2) };
+    renderGame(); info();
+  };
+  let party_n = 3;
+
+  const _timer = startTimer;
+  startTimer = function (keep = false) {
+    _timer(keep);
+    if (ch === "survival" && !keep && state.currentTurn === "p1") { state.timeLeft = bank; updateTimerUI(); }
+  };
+
+  const nextPlayer = () => { do party.i = (party.i + 1) % party.lives.length; while (!party.lives[party.i]); };
+  const _submit = submitWord;
+  submitWord = function (raw, actor = null, remote = false, gain = null) {
+    const len = state.chain.length, who = state.currentTurn, left = state.timeLeft, s1 = state.p1Score, s2 = state.p2Score, sc = state.score;
+    _submit(raw, actor, remote, gain);
+    if (state.chain.length <= len) return;
+    const w = state.chain[state.chain.length - 1].word;
+    if (party) { nextPlayer(); info(); return; }
+    const human = !remote && (state.mode === "pvp" || (state.mode === "online" ? true : who === "p1"));
+    if (!human) return;
+    const hard = getAvailableMoves(getSyllables(w)[1]).length <= 3;
+    X.coins += 2;
+    if (hard && !X.words.includes(w)) X.words.push(w);
+    if (dbl) { state.p1Score += state.p1Score - s1; state.p2Score += state.p2Score - s2; state.score += state.score - sc; dbl = false; renderGame(); }
+    if (ch === "survival") bank = Math.min(60, left + (hard ? 8 : 5));
+    const n = state.wordsConnected.p1;
+    if (ch === "daily") X.daily = { [today()]: Math.max(n, X.daily[today()] || 0) };
+    if (ch === "survival") X.survival = Math.max(n, X.survival);
+    save(); info();
+  };
+
+  const _timeout = handleTimeout;
+  handleTimeout = function () {
+    if (!party) return _timeout();
+    if (!state.started || state.gameOver || state.isPaused) return;
+    party.lives[party.i]--;
+    const alive = party.lives.filter(Boolean).length;
+    if (alive === 1) {
+      const win = `Người ${party.lives.findIndex(Boolean) + 1}`, name = playerProfile.p1Name;
+      info(); playerProfile.p1Name = win;
+      endGame(true, `${win} là người sống sót cuối cùng!`);
+      playerProfile.p1Name = name; return;
+    }
+    showToast(`Người ${party.i + 1} hết giờ, mất 1 mạng!`);
+    nextPlayer(); info(); startTimer(false); focusPlayerInput();
+  };
+
+  const _end = endGame;
+  endGame = function (won, reason) {
+    if (ch === "boss" && won) { X.boss++; X.coins += 20; save(); reason += " +20 xu. Bấm Ván mới để sang ải tiếp!"; }
+    _end(won, reason); info();
+  };
+
+  $("xMode").onchange = e => {
+    if (state.mode === "online") { e.target.value = ""; return showToast("Hãy rời chế độ Online trước."); }
+    if (!ch) old = [state.mode, state.difficulty, state.turnDuration];
+    if (e.target.value === "party") {
+      const n = parseInt(prompt("Số người chơi (3–6):", "3"), 10);
+      party_n = Math.min(6, Math.max(3, n || 3));
+    }
+    ch = e.target.value;
+    if (!ch && old) [state.mode, state.difficulty, state.turnDuration] = old;
+    setupRound(null, true, false);
+  };
+  $("modeSelect").addEventListener("change", () => { ch = ""; party = null; $("xMode").value = ""; info(); });
+
+  box.querySelectorAll("[data-item]").forEach(btn => btn.onclick = () => {
+    const k = btn.dataset.item, cost = { freeze: 15, swap: 20, double: 25 }[k];
+    if (!state.started || state.gameOver || state.isPaused || !isHumanTurnNow()) return showToast("Chỉ dùng được trong lượt của bạn.");
+    if (X.coins < cost) return showToast("Không đủ xu!");
+    if ((k === "freeze" && frozen) || (k === "double" && dbl)) return showToast("Vật phẩm đang có hiệu lực.");
+    if (k === "freeze") {
+      const len = state.chain.length; frozen = true; stopTimer(); showToast("❄️ Đóng băng 10 giây");
+      setTimeout(() => { if (!frozen) return; frozen = false; if (state.chain.length === len && !state.gameOver && !state.isPaused) startTimer(true); }, 10000);
+    } else if (k === "swap") {
+      let w; for (let i = 0; i < 20 && (!w || state.usedSet.has(w)); i++) w = pickRandomStartWord();
+      state.chain.push({ word: w, by: "system" }); state.usedSet.add(w); renderGame(); showToast("🔁 Đã đổi từ");
+    } else { dbl = true; showToast("✖️2 cho từ tiếp theo"); }
+    X.coins -= cost; save(); info();
+  });
+  $("xBook").onclick = () => {
+    const l = $("xList"); l.hidden = !l.hidden;
+    l.textContent = X.words.length ? `${X.words.length} từ khó đã dùng: ${X.words.join(" • ")}` : "Chưa có từ khó nào. Từ khó là từ khiến đối thủ có tối đa 3 cách nối.";
+  };
+  info();
+})();
+</script>
+<script>
+/* ===== GIAI ĐOẠN 1: boss có máu + độ khó tự thích ứng ===== */
+(() => {
+  const $ = id => document.getElementById(id);
+  const load = (k, d) => { try { return Object.assign(d, JSON.parse(localStorage.getItem(k))); } catch (e) { return d; } };
+  const store = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+  const B = load("noitu_boss", { badges: [] });
+  const A = load("noitu_adapt", { level: 1, log: [] });
+  const LV = ["easy", "medium", "hard"];
+  const INFO = [
+    { name: "Tập Sự", hp: 100, skill: "che tiếng cần nối sau 3 giây", badge: "🥉 Phá Băng" },
+    { name: "Cao Thủ", hp: 140, skill: "thỉnh thoảng cắt nửa thời gian", badge: "🥈 Săn Cao Thủ" },
+    { name: "Trùm Chữ", hp: 180, skill: "khóa gợi ý cách lượt", badge: "🥇 Vua Nối Từ" }
+  ];
+  let f = null, blurId = null, times = [], hints0 = 0;
+  const isBoss = () => $("xMode").value === "boss";
+
+  const bar = document.createElement("div");
+  bar.style.cssText = "text-align:center;font-weight:600;margin:6px 0";
+  $("xMode").parentNode.after(bar);
+  function draw() {
+    bar.hidden = !f;
+    if (!f) return;
+    const b = INFO[f.i], pct = Math.max(0, f.hp / b.hp);
+    bar.innerHTML = `<div>👹 ${b.name} ${pct < .3 ? "🔥 NỔI GIẬN" : ""} (${Math.max(0, f.hp)}/${b.hp}) • Bạn ${"❤️".repeat(f.me)}</div>
+      <div style="height:10px;background:#8884;border-radius:6px;overflow:hidden"><div style="height:100%;width:${pct * 100}%;background:#e5484d"></div></div>
+      <small>Chiêu: ${b.skill}${B.badges.length ? " • Huy hiệu: " + B.badges.join(", ") : ""}</small>`;
+  }
+  const unblur = () => { clearTimeout(blurId); $("targetSyllable").style.filter = ""; };
+  function bossTurn() {
+    unblur();
+    if (!f || !state.started || state.gameOver || state.currentTurn !== "p1") return;
+    f.turn++;
+    if (f.i === 0) blurId = setTimeout(() => { $("targetSyllable").style.filter = "blur(9px)"; }, 3000);
+    if (f.i === 1 && Math.random() < .3) { state.timeLeft = Math.ceil(state.timeLeft / 2); updateTimerUI(); showToast("⚡ Boss cắt nửa thời gian!"); }
+    if (f.i === 2 && f.turn % 2 === 0) { $("btnHint").disabled = true; showToast("🔒 Boss khóa gợi ý lượt này"); }
+  }
+  function freshWord() {
+    let w; for (let i = 0; i < 20 && (!w || state.usedSet.has(w)); i++) w = pickRandomStartWord();
+    state.chain.push({ word: w, by: "system" }); state.usedSet.add(w);
+    state.currentTurn = "p1"; renderGame(); startTimer(false); bossTurn(); focusPlayerInput();
+  }
+
+  const _setup = setupRound;
+  setupRound = function (word, fresh = true, begin = true) {
+    unblur(); f = null; times = [];
+    const auto = $("diffSelect").value === "auto" && !$("xMode").value && state.mode === "pve";
+    if (auto) state.difficulty = LV[A.level];
+    _setup(word, fresh, begin);
+    hints0 = state.hintsLeft;
+    if (isBoss()) {
+      const boss = document.getElementById("xInfo").textContent.match(/Ải (\d)/);
+      const i = boss ? +boss[1] - 1 : 0;
+      if (i === 2) { state.hintsLeft = 2; renderGame(); }
+      f = { i, hp: INFO[i].hp, me: 3, turn: 0 };
+      if (begin) bossTurn();
+    }
+    draw();
+  };
+
+  const _submit = submitWord;
+  submitWord = function (raw, actor = null, remote = false, gain = null) {
+    const len = state.chain.length, who = state.currentTurn, secs = (Date.now() - state.turnStartTime) / 1000;
+    _submit(raw, actor, remote, gain);
+    if (state.chain.length <= len) return;
+    if (who === "p1") times.push(secs);
+    if (!f) return;
+    if (who === "p1") {
+      unblur();
+      const w = state.chain[state.chain.length - 1].word;
+      const hard = getAvailableMoves(getSyllables(w)[1]).length <= 3;
+      f.hp -= 15 + (hard ? 10 : 0) + Math.min(10, (state.combo - 1) * 2);
+      draw();
+      if (f.hp <= 0) endGame(true, `Bạn đã hạ ${INFO[f.i].name}!`);
+    } else bossTurn();
+  };
+
+  const _ai = scheduleAiTurn;
+  scheduleAiTurn = function () {
+    if (!f || f.hp >= INFO[f.i].hp * .3) return _ai();
+    clearAiTimeout();
+    state.aiTimeoutId = setTimeout(() => {
+      if (!state.started || state.gameOver || state.isPaused || state.currentTurn !== "p2") return;
+      const n = w => getAvailableMoves(getSyllables(w)[1]).length || 99;
+      const moves = getAvailableMoves(getLastSyllable()).sort((a, b) => n(a) - n(b));
+      if (moves.length) submitWord(moves[0], "p2", false);
+      else endGame(true, "Boss hết từ!");
+    }, 450);
+  };
+
+  const _timeout = handleTimeout;
+  handleTimeout = function () {
+    if (!f || state.currentTurn !== "p1") return _timeout();
+    if (!state.started || state.gameOver || state.isPaused) return;
+    f.me--; unblur(); draw();
+    if (f.me <= 0) return endGame(false, "Bạn đã hết máu!");
+    showToast("Hết giờ, mất 1 máu!"); freshWord();
+  };
+
+  const _end = endGame;
+  endGame = function (won, reason) {
+    unblur();
+    if (f && won && f.hp > 0) {
+      f.hp -= 30; draw();
+      if (f.hp > 0) { showToast("Boss bí từ, mất 30 máu!"); return freshWord(); }
+    }
+    if (f && won && !B.badges.includes(INFO[f.i].badge)) {
+      B.badges.push(INFO[f.i].badge); store("noitu_boss", B); reason += ` Nhận huy hiệu ${INFO[f.i].badge}!`;
+    }
+    if (!f && $("diffSelect").value === "auto" && !$("xMode").value && state.mode === "pve" && times.length) {
+      A.log.push({ won, t: times.reduce((a, b) => a + b, 0) / times.length, h: hints0 - state.hintsLeft });
+      A.log = A.log.slice(-5);
+      if (A.log.length >= 3) {
+        const n = A.log.length, wins = A.log.filter(x => x.won).length / n;
+        const t = A.log.reduce((a, x) => a + x.t, 0) / n, h = A.log.reduce((a, x) => a + x.h, 0) / n;
+        const old = A.level;
+        if (wins >= .8 && h <= 1 && (!state.turnDuration || t < state.turnDuration / 2)) A.level = Math.min(2, A.level + 1);
+        else if (wins <= .25) A.level = Math.max(0, A.level - 1);
+        if (old !== A.level) { A.log = []; showToast(`Ván sau đổi độ khó: ${["Dễ", "Trung bình", "Khó"][A.level]}`); }
+      }
+      store("noitu_adapt", A);
+    }
+    _end(won, reason); draw();
+  };
+
+  $("diffSelect").add(new Option("🤖 Tự thích ứng", "auto"));
+  $("modeSelect").addEventListener("change", () => { f = null; unblur(); draw(); });
+  draw();
+})();
+</script>
+<script>
+/* ===== GIAI ĐOẠN 2: loạt 3 ván, vật phẩm đối kháng, hợp sức đánh boss (online) ===== */
+(() => {
+  const $ = id => document.getElementById(id);
+  let mode = "", win = { p1: 0, p2: 0 }, game = 0, coop = null, used = {}, pend = {}, ban = false;
+  const me = () => isHost ? "p1" : "p2";
+  const other = p => p === "p1" ? "p2" : "p1";
+  const online = () => state.mode === "online";
+
+  const box = document.createElement("div");
+  box.style.cssText = "display:flex;flex-wrap:wrap;gap:8px;justify-content:center;align-items:center;margin:8px 0";
+  box.innerHTML = `<select id="zMode"><option value="">⚔️ Đấu thường</option><option value="bo3">🏆 Loạt 3 ván</option><option value="items">🧨 Đối kháng vật phẩm</option><option value="coop">🤝 Hợp sức đánh boss</option></select>
+    <button type="button" id="zCut">⏳ Trừ 10 giây</button><button type="button" id="zBan">🚫 Cấm gợi ý</button><div id="zInfo" style="width:100%;text-align:center;font-weight:600"></div>`;
+  $("xMode").parentNode.after(box);
+
+  function draw() {
+    box.style.display = online() ? "flex" : "none";
+    if (!online()) return;
+    $("zMode").value = mode;
+    $("zMode").disabled = onlineConnected && !isHost;
+    $("zCut").hidden = $("zBan").hidden = mode !== "items";
+    $("zCut").disabled = !!used.cut; $("zBan").disabled = !!used.ban;
+    $("zInfo").textContent = mode === "bo3" ? `Tỉ số: Chủ phòng ${win.p1} - ${win.p2} Khách`
+      : mode === "coop" && coop ? `👹 Boss ${Math.max(0, coop.hp)}/200 • Đội ${"❤️".repeat(coop.me) || "💀"}` : "";
+    $("btnSkipTurn").hidden = $("btnConcede").hidden = mode === "coop";
+    if (ban && state.currentTurn === me()) $("btnHint").disabled = true;
+  }
+  const _render = renderGame;
+  renderGame = function () { _render(); draw(); };
+
+  const _setup = setupRound;
+  setupRound = function (word, fresh = true, begin = true) {
+    used = {}; pend = {}; ban = false; coop = null;
+    if (online()) {
+      if (isHost) sendOnline({ type: "x_mode", mode });
+      if (Math.max(win.p1, win.p2) >= 2) { win = { p1: 0, p2: 0 }; game = 0; }
+      if (mode === "coop") coop = { hp: 200, me: 3 };
+    }
+    _setup(word, fresh, begin);
+    if (online() && mode === "bo3" && game % 2) { state.currentTurn = "p2"; renderGame(); startTimer(false); }
+    draw();
+  };
+
+  // Hiệu ứng vật phẩm áp dụng khi tới lượt người bị dùng
+  function applyPending() {
+    ban = !!pend.ban;
+    if (pend.cut && state.turnDuration > 0) { state.timeLeft = Math.max(5, state.timeLeft - 10); updateTimerUI(); }
+    pend = {}; renderGame();
+  }
+  function finishCoop() {
+    if (!coop || (coop.hp > 0 && coop.me > 0)) return;
+    const msg = coop.hp <= 0 ? "🎉 Cả đội đã hạ boss!" : "💀 Boss thắng, thử lại nhé!";
+    stopTimer(); state.gameOver = true; renderGame(); chatSystem(msg); showToast(msg);
+  }
+
+  const _submit = submitWord;
+  submitWord = function (raw, actor = null, remote = false, gain = null) {
+    const len = state.chain.length, combo = state.combo;
+    _submit(raw, actor, remote, gain);
+    if (!online() || state.chain.length <= len) return;
+    applyPending();
+    if (coop && !remote) {
+      const w = state.chain[state.chain.length - 1].word;
+      coop.hp -= getAvailableMoves(getSyllables(w)[1]).length <= 3 ? 25 : 15;
+      sendOnline({ type: "x_coop", hp: coop.hp, me: coop.me });
+      draw(); finishCoop();
+    }
+  };
+
+  function nextWord(w) {
+    state.chain.push({ word: w, by: "system" }); state.usedSet.add(w);
+    state.currentTurn = other(state.currentTurn); renderGame(); startTimer(false); focusPlayerInput();
+  }
+  const _timeout = handleTimeout;
+  handleTimeout = function () {
+    if (!online() || !coop) return _timeout();
+    if (!state.started || state.gameOver || state.currentTurn !== me()) return;
+    coop.me--;
+    let w; for (let i = 0; i < 20 && (!w || state.usedSet.has(w)); i++) w = pickRandomStartWord();
+    nextWord(w);
+    sendOnline({ type: "x_coop", hp: coop.hp, me: coop.me, word: w });
+    finishCoop();
+  };
+
+  const _end = endGame;
+  endGame = function (won, reason) {
+    if (online() && mode === "bo3" && !state.gameOver) {
+      const w = won ? "p1" : "p2"; win[w]++; game++;
+      reason += win[w] >= 2 ? ` ${w === "p1" ? "Chủ phòng" : "Khách"} thắng loạt đấu!` : ` Tỉ số ${win.p1}-${win.p2}, bấm Ván mới để đấu tiếp.`;
+    }
+    _end(won, reason); draw();
+  };
+
+  const _handlers = setupConnectionHandlers;
+  setupConnectionHandlers = function (c) {
+    _handlers(c);
+    win = { p1: 0, p2: 0 }; game = 0;
+    c.on("data", d => {
+      if (c !== conn || !c.__authed || !d) return;
+      if (d.type === "x_mode" && !isHost && ["", "bo3", "items", "coop"].includes(d.mode)) {
+        if (mode !== d.mode) { mode = d.mode; win = { p1: 0, p2: 0 }; game = 0; }
+      } else if (d.type === "x_item" && mode === "items" && (d.item === "cut" || d.item === "ban")) {
+        pend[d.item] = true; showToast("Đối thủ dùng vật phẩm lên lượt sau của bạn!");
+      } else if (d.type === "x_coop" && coop) {
+        coop.hp = Number(d.hp); coop.me = Number(d.me);
+        if (d.word) nextWord(cleanText(d.word, 40));
+        draw(); finishCoop();
+      }
+    });
+  };
+
+  const use = item => {
+    if (!state.started || state.gameOver || state.isPaused || state.currentTurn !== me()) return showToast("Chỉ dùng được trong lượt của bạn.");
+    used[item] = true; sendOnline({ type: "x_item", item }); showToast("Đã dùng vật phẩm!"); draw();
+  };
+  $("zCut").onclick = () => use("cut");
+  $("zBan").onclick = () => use("ban");
+  $("zMode").onchange = e => {
+    mode = e.target.value; win = { p1: 0, p2: 0 }; game = 0;
+    if (onlineConnected && isHost) setupRound(pickRandomStartWord(), true, false); else draw();
+  };
+  $("modeSelect").addEventListener("change", () => {
+    if (!online()) $("btnSkipTurn").hidden = $("btnConcede").hidden = false;
+    draw();
+  });
+  draw();
+})();
+</script>
 </body>
 </html>
