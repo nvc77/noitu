@@ -1,0 +1,31 @@
+{
+  "name": "Nối Từ & Nối Từ Online",
+  "short_name": "Nối Từ VN",
+  "description": "Trò chơi nối từ tiếng Việt hơn 52.000 từ: PvE, Boss, Đua tốc độ, Sinh tồn, Thử thách ngày, PvP, Party & Online P2P.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#f6f4ef",
+  "theme_color": "#b8332a",
+  "lang": "vi",
+  "icons": [
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
