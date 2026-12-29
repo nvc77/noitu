@@ -2583,7 +2583,12 @@ function rollConstraint() {
 }
 
 function getDailyWord() {
-  const list = [...dictionarySet].filter((w) => getAvailableMoves(getSyllables(w)[1]).length >= 5).sort();
+  // Chỉ dùng từ điển gốc để mọi máy nhận cùng một từ trong ngày
+  const base = new Set([...BASE_WORDS, ...EMBEDDED_WORDS, ...SUPPLEMENTAL_TWO_SYLLABLE_WORDS]
+    .map(normalizePhrase).filter((w) => w.split(" ").length === 2));
+  const count = new Map();
+  for (const w of base) { const f = w.split(" ")[0]; count.set(f, (count.get(f) || 0) + 1); }
+  const list = [...base].filter((w) => (count.get(w.split(" ")[1]) || 0) >= 5).sort();
   if (!list.length) return "mùa thu";
   let h = 0;
   for (const c of todayKey()) h = (h * 31 + c.charCodeAt(0)) >>> 0;
@@ -3411,6 +3416,17 @@ function submitWord(rawInput, actor = null, isRemote = false, remoteGain = null,
     }
   }
 
+  // Phòng nhóm: chủ phòng nhận từ của khách thì phải chuyển lượt và phát trạng thái mới
+  if (isRemote && isHost && state.onlineMode === "party_online" && state.party) {
+    const gained = Number.isFinite(remoteGain) ? Math.max(0, Math.min(120, Math.round(remoteGain))) : 10;
+    nextAlivePartyIndex(state.party);
+    broadcastPartyState(fullWord, partyWhoName, gained);
+    renderGame();
+    startTimer(false);
+    focusPlayerInput();
+    return;
+  }
+
   // Clear online item ban from current turn; apply pending opponent items on next turn
   if (state.mode === "online") {
     state.onlineItems.banThisTurn = Boolean(state.onlineItems.pendBan);
@@ -4207,11 +4223,24 @@ async function loadCloudDataAfterLogin() {
       playerProfile = { ...playerProfile, p1Name: pRes.data.display_name || "Người chơi 1", p1Avatar: pRes.data.avatar || "🦊" };
       lsSet(STORAGE_PROFILE_KEY, playerProfile);
       if (sRes.data) {
-        stats = { bestChain: sRes.data.best_chain || 0, bestScore: sRes.data.best_score || 0, gamesPlayed: sRes.data.games_played || 0, wins: sRes.data.wins || 0, losses: sRes.data.losses || 0, xp: sRes.data.xp || 0 };
+        // Gộp: giữ giá trị lớn hơn giữa máy này và Cloud
+        const r = sRes.data;
+        const max = (x, y) => Math.max(Number(x) || 0, Number(y) || 0);
+        stats = {
+          ...stats,
+          bestChain: max(stats.bestChain, r.best_chain),
+          bestScore: max(stats.bestScore, r.best_score),
+          gamesPlayed: max(stats.gamesPlayed, r.games_played),
+          wins: max(stats.wins, r.wins),
+          losses: max(stats.losses, r.losses),
+          xp: max(stats.xp, r.xp)
+        };
         lsSet(STORAGE_STATS_KEY, stats);
       }
-      customWords = (wRes.data || []).map((r) => normalizePhrase(r.phrase)).filter(Boolean);
+      customWords = [...new Set([...customWords, ...(wRes.data || []).map((r) => r.phrase)]
+        .map(normalizePhrase).filter(Boolean))];
       lsSet(STORAGE_CUSTOM_KEY, customWords);
+      await syncLocalDataToCloud();
     }
     rebuildDictionary(); renderGame(); updateCloudAccountUI();
     setCloudStatus("Đã đồng bộ hồ sơ, thành tích và từ tự thêm.");
@@ -4390,7 +4419,7 @@ function broadcastPartyState(lastWord = null, whoName = null, gained = 0, winner
     lastWord,
     whoName,
     gained,
-    chain: state.chain.slice(-15),
+    chain: state.chain,
     initialWord: state.initialWord,
     turnDuration: state.turnDuration,
     started: state.started,
