@@ -33,8 +33,8 @@ window.peerReady = loadLib([
   "https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"
 ], function () { return typeof Peer !== "undefined"; });
 window.supabaseReady = loadLib([
-  "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2",
-  "https://unpkg.com/@supabase/supabase-js@2"
+  "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0",
+  "https://unpkg.com/@supabase/supabase-js@2.120.0"
 ], function () { return !!(window.supabase && window.supabase.createClient); });
 if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
   window.addEventListener("load", function () {
@@ -1235,6 +1235,7 @@ select:disabled { opacity: 0.55; cursor: not-allowed; }
       <button id="btnHistoryHub" title="Lịch sử, Xem lại, Huy hiệu, Đối đầu & Bảng xếp hạng">🏅 Xếp hạng</button>
       <button id="btnDict">📚 Từ điển</button>
       <button id="btnProfile">👤 Hồ sơ</button>
+      <button onclick="location.href='thu-thach.html'">🏁 Đua ngày</button>
       <button id="btnStats">📊 Thành tích</button>
       <button id="btnRules">📖 Luật</button>
       <button id="btnDark" title="Đổi giao diện Sáng / Tối">🌙</button>
@@ -1328,6 +1329,7 @@ select:disabled { opacity: 0.55; cursor: not-allowed; }
     <div class="online-row">
       <input id="roomNameInput" type="text" placeholder="Tên phòng (bỏ trống = tự đặt mã ngắn)" maxlength="30" autocomplete="off" spellcheck="false">
       <input id="roomPassInput" type="password" placeholder="Mật khẩu phòng (tuỳ chọn)" maxlength="30" autocomplete="new-password">
+      <button id="btnQuickMatch" class="ok-btn">⚡ Ghép nhanh</button>
       <button id="btnCreateRoom" class="primary">Tạo phòng mới</button>
       <button id="btnCopyInvite" disabled>📋 Link mời</button>
     </div>
@@ -1808,6 +1810,29 @@ let cloudReady = false;
 let lobbyChannel = null;
 let lobbyRooms = new Map();
 
+const SAVE_KEYS = ["noitu_extra", "noitu_shop_v1", "noitu_quests_v1", "noitu_streak_v1", "noitu_boss"];
+let saveReady = false; // chỉ đẩy lên sau khi đã tải về thành công
+
+async function pullSaveData(uid) {
+  const { data, error } = await supabaseClient.from("noitu_save").select("data, updated_at").eq("user_id", uid).maybeSingle();
+  if (error) return false; // chưa tạo bảng: bỏ qua, các đồng bộ khác vẫn chạy
+  const stamp = lsGet("noitu_save_stamp", null);
+  const time = data ? Date.parse(data.updated_at) : 0;
+  if (!data || (stamp && stamp.uid === uid && stamp.time === time)) { saveReady = true; return false; }
+  const cloud = data.data || {};
+  if (!stamp) { // lần đầu liên kết máy này: giữ phần nhiều hơn
+    const mine = lsGet("noitu_extra", {}), theirs = cloud.noitu_extra || {};
+    for (const k of ["coins", "journey", "survival", "timeAttack"]) theirs[k] = Math.max(mine[k] || 0, theirs[k] || 0);
+    cloud.noitu_extra = theirs;
+    const a = lsGet("noitu_shop_v1", {}), b = cloud.noitu_shop_v1 || {};
+    for (const k of ["ownedThemes", "ownedFrames", "ownedFx"]) b[k] = [...new Set([...(a[k] || []), ...(b[k] || [])])];
+    cloud.noitu_shop_v1 = b;
+  }
+  SAVE_KEYS.forEach((k) => { if (cloud[k]) localStorage.setItem(k, JSON.stringify(cloud[k])); });
+  localStorage.setItem("noitu_save_stamp", JSON.stringify({ uid, time }));
+  return true; // cần tải lại trang để áp dụng
+}
+
 // === SAFE STORAGE HELPERS ===
 function lsGet(key, fallback) {
   try {
@@ -1819,6 +1844,7 @@ function lsGet(key, fallback) {
 }
 function lsSet(key, val) {
   try { localStorage.setItem(key, JSON.stringify(val)); } catch (_) {}
+  if (SAVE_KEYS.includes(key)) scheduleCloudSync();
 }
 
 function escapeHtml(value) {
@@ -2258,6 +2284,10 @@ let dictionarySet = new Set();
 let byFirstSyllable = new Map();
 let isSyncingDict = false;
 
+let builtInCache = null;
+function builtInWords() {
+  return builtInCache || (builtInCache = new Set([...BASE_WORDS, ...EMBEDDED_WORDS, ...SUPPLEMENTAL_TWO_SYLLABLE_WORDS].map(normalizePhrase)));
+}
 function rebuildDictionary() {
   dictionarySet.clear();
   byFirstSyllable.clear();
@@ -3276,14 +3306,17 @@ function submitWord(rawInput, actor = null, isRemote = false, remoteGain = null,
     if (!isRemote) { setFeedback(`Từ "${fullWord}" đã được ghép rồi!`, "err"); playSfx("error"); focusPlayerInput(); }
     return;
   }
-  if (!dictionarySet.has(fullWord)) {
+  if (state.mode === "online" && !builtInWords().has(fullWord)) {
+    if (!isRemote) { setFeedback(`Đấu online chỉ dùng từ điển gốc, "${fullWord}" không có trong đó.`, "err"); playSfx("error"); focusPlayerInput(); }
+    return;
+  }
+  if (!isRemote && !dictionarySet.has(fullWord)) {
     if (!isRemote) {
       const tip = detectTelexArtifact(rawInput);
       setFeedback(`"${fullWord}" không có trong từ điển (hoặc đã bị chặn). ${tip}`, "err");
       playSfx("error"); focusPlayerInput();
       return;
     }
-    if (!isValidTwoSyllableVietnamese(fullWord)) return;
   }
   if (!isRemote && !matchesConstraint(fullWord, state.activeConstraint)) {
     setFeedback(`Từ "${fullWord}" vi phạm biến thể lượt này: ${state.activeConstraint.label}!`, "err");
@@ -4185,6 +4218,8 @@ function scheduleCloudSync() {
   clearTimeout(cloudSaveTimer);
   cloudSaveTimer = setTimeout(() => syncLocalDataToCloud().catch((err) => setCloudStatus("Lỗi đồng bộ: " + (err.message || "Lỗi"), true)), 900);
 }
+const getDeletedWords = () => new Set(lsGet("noitu_deleted_words", []));
+function markDeletedWords(words) { lsSet("noitu_deleted_words", [...new Set([...getDeletedWords(), ...words])]); }
 async function syncLocalDataToCloud() {
   if (!supabaseClient || !cloudUser) return;
   const user_id = cloudUser.id, updated_at = new Date().toISOString();
@@ -4202,8 +4237,15 @@ async function syncLocalDataToCloud() {
   const local = new Set(customWords.map(normalizePhrase).filter(Boolean)), have = new Set(remote);
   const fresh = [...local].filter((p) => !have.has(p)).map((phrase) => ({ user_id, phrase }));
   if (fresh.length) check(await tbl("custom_words").insert(fresh));
-  const gone = remote.filter((p) => !local.has(p));
+  const deleted = getDeletedWords();
+  const gone = remote.filter((p) => deleted.has(p) && !local.has(p));
   for (let i = 0; i < gone.length; i += 100) check(await tbl("custom_words").delete().eq("user_id", user_id).in("phrase", gone.slice(i, i + 100)));
+  lsSet("noitu_deleted_words", [...getDeletedWords()].filter((p) => !deleted.has(p)));
+  if (saveReady) {
+    const data = Object.fromEntries(SAVE_KEYS.map((k) => [k, lsGet(k, null)]));
+    check(await tbl("noitu_save").upsert({ user_id, data, updated_at }, { onConflict: "user_id" }));
+    localStorage.setItem("noitu_save_stamp", JSON.stringify({ uid: user_id, time: Date.parse(updated_at) }));
+  }
   setCloudStatus("Đã đồng bộ dữ liệu lên Cloud.");
 }
 async function loadCloudDataAfterLogin() {
@@ -4212,6 +4254,8 @@ async function loadCloudDataAfterLogin() {
   setCloudStatus("Đang tải dữ liệu Cloud...");
   try {
     const uid = cloudUser.id;
+    saveReady = false;
+    if (await pullSaveData(uid)) return void location.reload();
     const [pRes, sRes, wRes] = await Promise.all([
       supabaseClient.from("profiles").select("display_name, avatar").eq("user_id", uid).maybeSingle(),
       supabaseClient.from("player_stats").select("best_chain, best_score, games_played, wins, losses, xp").eq("user_id", uid).maybeSingle(),
@@ -4238,10 +4282,12 @@ async function loadCloudDataAfterLogin() {
         lsSet(STORAGE_STATS_KEY, stats);
       }
       customWords = [...new Set([...customWords, ...(wRes.data || []).map((r) => r.phrase)]
-        .map(normalizePhrase).filter(Boolean))];
+        .map(normalizePhrase).filter((w) => w && !getDeletedWords().has(w)))];
       lsSet(STORAGE_CUSTOM_KEY, customWords);
       await syncLocalDataToCloud();
     }
+    const probe = await supabaseClient.from("noitu_save").select("user_id").eq("user_id", uid).maybeSingle();
+    if (!probe.error && !probe.data) { saveReady = true; await syncLocalDataToCloud(); }
     rebuildDictionary(); renderGame(); updateCloudAccountUI();
     setCloudStatus("Đã đồng bộ hồ sơ, thành tích và từ tự thêm.");
   } catch (err) {
@@ -4881,7 +4927,7 @@ function renderDictModal() {
       tag.className = "dict-tag";
       tag.innerHTML = `<span>${escapeHtml(w)}</span> <button type="button" style="border:none;background:none;padding:0 2px;color:var(--accent);font-weight:800;">×</button>`;
       tag.querySelector("button").onclick = () => {
-        customWords.splice(idx, 1); saveCustomDict(customWords); rebuildDictionary(); renderDictModal(); renderGame();
+        markDeletedWords([customWords[idx]]); customWords.splice(idx, 1); saveCustomDict(customWords); rebuildDictionary(); renderDictModal(); renderGame();
       };
       listEl.appendChild(tag);
     });
@@ -5023,7 +5069,7 @@ $("btnAddDictWord").onclick = () => {
   customWords.unshift(norm); saveCustomDict(customWords); rebuildDictionary(); renderDictModal(); renderGame();
   inp.value = ""; showToast(`Đã thêm "${norm}"!`);
 };
-$("btnClearCustomDict").onclick = () => { customWords = []; saveCustomDict(customWords); rebuildDictionary(); renderDictModal(); renderGame(); showToast("Đã xoá từ tự thêm."); };
+$("btnClearCustomDict").onclick = () => { markDeletedWords(customWords); customWords = []; saveCustomDict(customWords); rebuildDictionary(); renderDictModal(); renderGame(); showToast("Đã xoá từ tự thêm."); };
 $("btnResetStats").onclick = () => { stats = { bestChain: 0, bestScore: 0, gamesPlayed: 0, wins: 0, losses: 0, xp: 0 }; saveStats(stats); renderGame(); openModal("statsModal"); showToast("Đã đặt lại thống kê."); };
 
 // Shop, History, Replay tabs
@@ -5224,6 +5270,29 @@ function joinRoomFromInput() {
 }
 elBtnCreateRoom.onclick = () => { isHost = true; initPeer(); };
 elBtnJoinRoom.onclick = joinRoomFromInput;
+$("btnQuickMatch").onclick = async () => {
+  const btn = $("btnQuickMatch");
+  btn.disabled = true;
+  showToast("Đang tìm đối thủ...");
+  await window.supabaseReady;
+  initSupabaseClient();
+  ensureLobbyChannel();
+  await new Promise((r) => setTimeout(r, 2000));
+  btn.disabled = false;
+  const open = [...lobbyRooms.values()].filter((r) => r.mode === "1v1" && r.code !== currentRoomCode);
+  if (open.length) {
+    elJoinCodeInput.value = open[Math.floor(Math.random() * open.length)].code;
+    elJoinPassInput.value = "";
+    isHost = false;
+  } else {
+    $("chkPublicRoom").checked = true;
+    elRoomNameInput.value = ""; elRoomPassInput.value = "";
+    state.onlineMode = "";
+    isHost = true;
+    showToast("Chưa có ai chờ. Đã mở phòng công khai cho bạn.");
+  }
+  initPeer();
+};
 elJoinCodeInput.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); joinRoomFromInput(); } });
 [elRoomNameInput, elRoomPassInput].forEach((inp) => inp.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); elBtnCreateRoom.click(); } }));
 elJoinPassInput.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); joinRoomFromInput(); } });

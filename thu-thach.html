@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="vi"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nối Từ: Đua ngày</title>
+<style>
+:root{color-scheme:light dark}
+body{font-family:system-ui,sans-serif;max-width:480px;margin:auto;padding:16px;text-align:center}
+input,button{font-size:1.05rem;padding:10px;border-radius:10px;border:1px solid gray}
+h2{margin:8px 0}li{text-align:left}
+</style></head><body>
+<a href="index.html">← Về game</a>
+<h2>🏁 Đua ngày</h2>
+<p>Cùng một từ mở đầu, 120 giây, mỗi ngày một lượt.</p>
+<button id="start">Bắt đầu</button>
+<div id="game" hidden>
+  <h2 id="word"></h2><p id="time"></p>
+  <input id="syl" placeholder="Tiếng tiếp theo" autocomplete="off" autocapitalize="none">
+  <button id="send">Nối</button>
+</div>
+<p id="msg"></p><p id="chain"></p>
+<button id="share" hidden>Chia sẻ kết quả</button>
+<h3>Bảng xếp hạng hôm nay</h3><ol id="top"></ol>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const db = supabase.createClient("https://leunsqonlcdbvpvngupz.supabase.co", "sb_publishable_p2lHJMz2PT9ykHuNgfyttg_arnLT56f");
+let end = 0, count = 0, busy = false;
+async function call(args) {
+  const { data, error } = await db.rpc("noitu_daily", args);
+  if (error) { $("msg").textContent = error.message; return; }
+  if (!data.chain) return;
+  count = data.chain.length - 1;
+  end = Date.now() + data.left * 1000;
+  $("start").hidden = true;
+  $("game").hidden = data.left <= 0;
+  $("word").textContent = data.chain[count];
+  $("chain").textContent = data.chain.join(" → ");
+  $("msg").textContent = data.msg;
+  tick(); top20();
+}
+async function top20() {
+  const { data } = await db.rpc("noitu_daily_top");
+  $("top").replaceChildren(...(data || []).map((r) => {
+    const li = document.createElement("li");
+    li.textContent = `${r.name}: ${r.words} từ (${r.secs}s)`;
+    return li;
+  }));
+}
+function tick() {
+  if (!end) return;
+  const left = Math.max(0, Math.ceil((end - Date.now()) / 1000));
+  $("time").textContent = `⏳ ${left}s • ${count} từ`;
+  if (!left) {
+    $("game").hidden = true; $("share").hidden = false;
+    $("msg").textContent = `Hết giờ! Bạn nối được ${count} từ.`;
+  }
+}
+async function send() {
+  const v = $("syl").value.trim();
+  if (!v || busy) return;
+  busy = true; $("syl").value = "";
+  await call({ p_syl: v });
+  busy = false; $("syl").focus();
+}
+$("start").onclick = () => call({ p_begin: true });
+$("send").onclick = send;
+$("syl").onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) send(); };
+$("share").onclick = () => {
+  const text = `Nối Từ Đua ngày: ${count} từ ${"🟩".repeat(Math.min(count, 20))} ${location.href}`;
+  if (navigator.share) navigator.share({ text }).catch(() => {});
+  else navigator.clipboard.writeText(text).then(() => { $("msg").textContent = "Đã sao chép!"; });
+};
+setInterval(tick, 500);
+db.auth.getSession().then(({ data }) => {
+  if (data.session) return call({});
+  $("start").disabled = true;
+  $("msg").textContent = "Hãy đăng nhập ở nút ☁️ Tài khoản trong game trước.";
+}).then(() => top20());
+</script></body></html>
